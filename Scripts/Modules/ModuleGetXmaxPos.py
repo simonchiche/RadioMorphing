@@ -97,6 +97,26 @@ def Xmax_param(primary, energy, fluctuations):
         
         return Xmax
         
+    elif(primary == 'Proton'):
+        a = 57.4
+        c = 421.9
+        Xmax = a*np.log10(energy*1e6) + c
+        
+        if(fluctuations):
+            a = 66.5
+            b = 2.84
+            c = 0.48
+            
+            sigma_xmax = a + b/energy**c
+            Xmax = np.random.normal(Xmax, sigma_xmax)
+        
+        return Xmax
+    else:
+        print(f"Unknown primary: {primary}, defaulting to Proton")
+        a = 57.4
+        c = 421.9
+        return a*np.log10(energy*1e6) + c
+        
 
 def _dist_decay_Xmax(primary, energy, fluctuations, zenith, glevel, injection): 
     ''' Calculate the height of Xmax and the distance injection point to Xmax along the shower axis

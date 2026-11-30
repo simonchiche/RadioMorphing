@@ -51,6 +51,7 @@ def GenerateTargetShower(selected_plane, shower, XmaxPos):
     TargetShower.fluctuations = shower['fluctuations']
     TargetShower.filter = shower["filter"]
     TargetShower.xmaxpos = XmaxPos
+    TargetShower.glevel = shower['altitude']
 
     return Nant, RefShower, TargetShower
 

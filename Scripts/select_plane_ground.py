@@ -12,7 +12,7 @@ import glob
 import sys
 from Modules.ShowerClass import Shower, extractData, CerenkovStretch
 import matplotlib.pyplot as plt
-from interpolation_ground import SelectAntennasForInterpolationCorrected, \
+from interpolation_ground import SelectAntennasForInterpolationIA, \
 GetAntennaAnglesSimon, get_center, ComputeAntennaPhi, get_in_shower_plane
 from Modules.ModuleGetXmaxPos import getXmaxPosition
 
@@ -262,7 +262,7 @@ def print_plane(RefShower, TargetShower, target_dplane):
     print("")
     print("Ref shower: Energy = %.2f, Zenith = %.2f,  Azimuth = %.2f, \
           Dxmax = %.2d" %(RefShower.energy, 180 -RefShower.zenith,\
-          RefShower.azimuth, RefShower.distplane))
+          RefShower.azimuth, RefShower.distplane))      
     print("-----------------------")
     
 
@@ -310,6 +310,7 @@ def CorrectPlane(IndexAll, DsimAll, PathAll, TargetAntennas, \
         SelectedPlane.injection = shower['injection']
         SelectedPlane.fluctuations = shower['fluctuations']
         SelectedPlane.filter = shower["filter"]
+        SelectedPlane.glevel = shower['altitude']
         Inclination = SelectedPlane.inclination
         SelectedPlane.xmaxpos = xmaxposition 
         Nant = SelectedPlane.InitialShape
@@ -336,9 +337,13 @@ def CorrectPlane(IndexAll, DsimAll, PathAll, TargetAntennas, \
         for j in range(len(IndexAll[i].astype(int))):
             
             SelectedI, SelectedII, SelectedIII, SelectedIV =\
-            SelectAntennasForInterpolationCorrected(pos_sims_angles,\
+            SelectAntennasForInterpolationIA(pos_sims_angles,\
                     pos_des_angle[j], IndexAll[i][j], False, discarded = [])
             
+            # If the antenna cannot be bracketed by 4 simulation antennas, skip it
+            if SelectedI == -1 or SelectedII == -1 or SelectedIII == -1 or SelectedIV == -1:
+                continue
+
             ConditionI = np.sum(SelectedPlane.traces[:,SelectedI])
             ConditionII = np.sum(SelectedPlane.traces[:,SelectedII])
             ConditionIII = np.sum(SelectedPlane.traces[:,SelectedIII])

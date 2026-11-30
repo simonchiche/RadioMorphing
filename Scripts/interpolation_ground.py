@@ -676,6 +676,122 @@ def SelectAntennasForInterpolation(pos_sims_angles,pos_des_angle, i, discarded):
     return Selected_I,Selected_II,Selected_III,Selected_IV
 
 
+def SelectAntennasForInterpolationIA(pos_sims_angles, pos_des_angle, i, Display=False, discarded=None):
+    """
+    Selects the 4 simulated antennas that surround the desired antenna in angular
+    coordinates (Phi, Omega) to perform 2D interpolation of radio traces.
+
+    In the RadioMorphing framework, interpolation is carried out in angular space:
+      - Phi: Azimuthal angle in the shower plane perpendicular to the shower axis [-180, 180] deg.
+      - Omega: Opening angle from Xmax relative to the shower axis [deg].
+
+    PerformInterpolation requires 4 antennas surrounding the target point (Phi_des, Omega_des):
+      - Selected_I:   Outer/Upper Omega (Omega >= Omega_des), Positive DeltaPhi (Phi >= Phi_des)
+      - Selected_II:  Inner/Lower Omega (Omega <= Omega_des), Positive DeltaPhi (Phi >= Phi_des)
+      - Selected_III: Inner/Lower Omega (Omega <= Omega_des), Negative DeltaPhi (Phi <= Phi_des)
+      - Selected_IV:  Outer/Upper Omega (Omega >= Omega_des), Negative DeltaPhi (Phi <= Phi_des)
+
+    This function divides the simulation antennas into these 4 angular quadrants.
+    If any quadrant is empty (e.g. the desired antenna lies inside the inner hole
+    or outside the outer boundary of the starshape simulation), the antenna is marked
+    as non-interpolatable and discarded.
+
+    Parameters:
+    -----------
+    pos_sims_angles : numpy.ndarray of shape (N_sim, 3)
+        Angular coordinates of simulated antennas: [AntennaID, Phi, Omega].
+    pos_des_angle : array-like of shape (3,)
+        Angular coordinates of the target antenna: [AntennaID, Phi_des, Omega_des].
+    i : int
+        Index of the desired antenna being processed.
+    Display : bool, optional
+        Flag to enable diagnostic printing (default False).
+    discarded : list, optional
+        List to which antenna index `i` is appended if it cannot be interpolated.
+
+    Returns:
+    --------
+    Selected_I, Selected_II, Selected_III, Selected_IV : tuple of 4 ints
+        Indices of the 4 selected simulation antennas in pos_sims_angles.
+        Returns (-1, -1, -1, -1) if the antenna cannot be interpolated.
+    """
+    phi_des = pos_des_angle[1]
+    omega_des = pos_des_angle[2]
+
+    # 1. Compute angular difference in azimuth (DeltaPhi), wrapping to [-180, 180] degrees.
+    # Positive DeltaPhi means the simulation antenna has a larger azimuth angle than the target.
+    dphi = pos_sims_angles[:, 1] - phi_des
+    dphi = np.where(dphi > 180.0, dphi - 360.0, dphi)
+    dphi = np.where(dphi < -180.0, dphi + 360.0, dphi)
+
+    # 2. Compute difference in opening angle (DeltaOmega) relative to the shower axis.
+    # Positive DeltaOmega means the simulation antenna has a larger opening angle from Xmax.
+    domega = pos_sims_angles[:, 2] - omega_des
+
+    # 3. Partition simulation antennas into the four required quadrants around (Phi_des, Omega_des):
+    # Quadrant I:   dphi >= 0 and domega >= 0 (Outer, positive Phi)
+    # Quadrant II:  dphi >= 0 and domega <= 0 (Inner, positive Phi)
+    # Quadrant III: dphi <= 0 and domega <= 0 (Inner, negative Phi)
+    # Quadrant IV:  dphi <= 0 and domega >= 0 (Outer, negative Phi)
+    q1 = np.where((dphi >= 0.0) & (domega >= 0.0))[0]
+    q2 = np.where((dphi >= 0.0) & (domega <= 0.0))[0]
+    q3 = np.where((dphi <= 0.0) & (domega <= 0.0))[0]
+    q4 = np.where((dphi <= 0.0) & (domega >= 0.0))[0]
+
+    # 4. Check if the target antenna can be bracketed in all 4 quadrants.
+    # Normal case: the antenna is bracketed by simulation antennas in all 4 quadrants.
+    if len(q1) > 0 and len(q2) > 0 and len(q3) > 0 and len(q4) > 0:
+        # Select the closest antenna in each quadrant using a normalized distance metric.
+        # Phi spans 360 deg with an arm step of 45 deg, while Omega typically spans a few degrees
+        # with ring increments ~0.05 deg. Normalizing by typical step scales ensures both dimensions
+        # are appropriately weighted when selecting the nearest neighbor within each quadrant.
+        s_phi = 45.0
+        s_omega = 0.05
+
+        dist1 = (dphi[q1] / s_phi) ** 2 + (domega[q1] / s_omega) ** 2
+        dist2 = (dphi[q2] / s_phi) ** 2 + (domega[q2] / s_omega) ** 2
+        dist3 = (dphi[q3] / s_phi) ** 2 + (domega[q3] / s_omega) ** 2
+        dist4 = (dphi[q4] / s_phi) ** 2 + (domega[q4] / s_omega) ** 2
+
+        Selected_I = q1[np.argmin(dist1)]
+        Selected_II = q2[np.argmin(dist2)]
+        Selected_III = q3[np.argmin(dist3)]
+        Selected_IV = q4[np.argmin(dist4)]
+        return Selected_I, Selected_II, Selected_III, Selected_IV
+
+    # Special case: antenna is inside the inner ring (Ring 0).
+    # In this case, simulation antennas exist in the outer quadrants (q1, q4 with domega >= 0),
+    # but no simulation antennas exist with smaller omega (q2 and q3 are empty).
+    # Rather than zeroing out antennas inside the inner ring, we interpolate along Ring 0
+    # at Phi_target (using the two Ring 0 antennas that bracket Phi_target: sel_pos and sel_neg).
+    # Setting Selected_I = Selected_II = sel_pos and Selected_IV = Selected_III = sel_neg
+    # makes the radial interpolation along Omega degenerate into an identity operation (weight 0.5 + 0.5 = 1.0),
+    # holding the signal constant in Omega inside Ring 0 at that Phi_target while correctly
+    # applying the spherical wavefront arrival time and geometric distance scaling.
+    if len(q1) > 0 and len(q4) > 0 and (len(q2) == 0 or len(q3) == 0):
+        # Ring 0 consists of the first 8 antennas in the starshape simulation
+        ring0_indices = np.arange(min(8, len(pos_sims_angles)))
+        dphi_r0 = dphi[ring0_indices]
+        pos_r0 = ring0_indices[dphi_r0 >= 0.0]
+        neg_r0 = ring0_indices[dphi_r0 <= 0.0]
+
+        if len(pos_r0) > 0 and len(neg_r0) > 0:
+            sel_pos = pos_r0[np.argmin(dphi_r0[pos_r0])]
+            sel_neg = neg_r0[np.argmax(dphi_r0[neg_r0])]
+
+            if Display:
+                print(f"Antenna {i} inside Ring 0: using Ring 0 antennas ({sel_pos}, {sel_neg}) at Phi={phi_des:.2f}")
+
+            return sel_pos, sel_pos, sel_neg, sel_neg
+
+    # If the antenna is outside the outer boundary of the starshape or cannot be bracketed in azimuth:
+    if Display:
+        print(f"Antenna {i} outside interpolation boundary (Q1={len(q1)}, Q2={len(q2)}, Q3={len(q3)}, Q4={len(q4)}). Discarding.")
+    if discarded is not None:
+        discarded.append(i)
+    return -1, -1, -1, -1
+
+
 def SelectAntennasForInterpolationCorrected(pos_sims_angles,pos_des_angle, i, Display, discarded):
     
 # =============================================================================
@@ -1006,7 +1122,6 @@ def ComputeTimeAntennas(TargetShower):
      
     return desiredtime
     
-
 def do_interpolation_hdf5(TargetShower, IndexAntennas, VoltageTraces, FilteredVoltageTraces, antennamin=0, antennamax=159, DISPLAY=False, usetrace='efield', FillOutliersWithZeros=True):
     '''
     Reads in arrays, looks for neighbours, calls the interpolation and saves the traces
@@ -1115,7 +1230,7 @@ def do_interpolation_hdf5(TargetShower, IndexAntennas, VoltageTraces, FilteredVo
         #if(i%10==0): print("Computing... %d/%d antennas" %(i, len(pos_des_angles)))
         
         #select the four antennas for the inerpolation for this desired antenna
-        Selected_I,Selected_II,Selected_III,Selected_IV = SelectAntennasForInterpolationCorrected(pos_sims_angles,pos_des_angles[i], i, False, discarded)
+        Selected_I,Selected_II,Selected_III,Selected_IV = SelectAntennasForInterpolationIA(pos_sims_angles,pos_des_angles[i], i, False, discarded)
         #print(i, "--", Selected_I,Selected_II,Selected_III,Selected_IV)
         Skip=False
         for tracetype in usetracelist:
